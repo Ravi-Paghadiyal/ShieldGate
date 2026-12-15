@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Play, Zap } from "lucide-react";
+import { Play, User, Users, Zap } from "lucide-react";
 import { buildProxyUrl } from "../api";
 import type { ServiceRoute } from "../types";
 
@@ -8,11 +8,14 @@ interface TrafficSimulatorProps {
   gatewayOnline: boolean;
 }
 
+type ClientMode = "single" | "distinct";
+
 interface BurstResult {
   completed: number;
   total: number;
   ok200: number;
   blocked429: number;
+  banned403: number;
   other: number;
   durationMs: number | null;
 }
@@ -23,6 +26,9 @@ export function TrafficSimulator({
 }: TrafficSimulatorProps) {
   const [selectedSlug, setSelectedSlug] = useState<string>("");
   const [endpointPath, setEndpointPath] = useState<string>("/products");
+  const [clientMode, setClientMode] = useState<ClientMode>("single");
+  const [singleClientId, setSingleClientId] =
+    useState<string>("sim-attacker-01");
   const [totalRequests, setTotalRequests] = useState<number>(25);
   const [concurrency, setConcurrency] = useState<number>(10);
   const [isRunning, setIsRunning] = useState<boolean>(false);
@@ -51,6 +57,7 @@ export function TrafficSimulator({
     const total = totalRequests;
     const workerCount = Math.min(concurrency, total);
     const targetUrl = buildProxyUrl(selectedService.slug, endpointPath);
+    const baseClientId = singleClientId.trim() || "sim-attacker-01";
 
     setIsRunning(true);
     setBurstResult({
@@ -58,6 +65,7 @@ export function TrafficSimulator({
       total,
       ok200: 0,
       blocked429: 0,
+      banned403: 0,
       other: 0,
       durationMs: null,
     });
@@ -73,15 +81,24 @@ export function TrafficSimulator({
           return;
         }
 
+        const clientId =
+          clientMode === "single"
+            ? baseClientId
+            : `sim-user-${current + 1}`;
+
         let status = 0;
+        let isBan = false;
         try {
           const res = await fetch(targetUrl, {
             method: "GET",
             headers: {
               "x-api-key": selectedService.apiKey,
+              "x-client-id": clientId,
             },
           });
           status = res.status;
+          isBan =
+            status === 403 && res.headers.get("X-RateLimit-Ban") === "true";
         } catch {
           status = 0;
         }
@@ -90,12 +107,15 @@ export function TrafficSimulator({
           if (!prev) return prev;
           const isAllowed = status >= 200 && status < 400;
           const isBlocked = status === 429;
+          const isBanned = isBan || status === 403;
           return {
             ...prev,
             completed: prev.completed + 1,
             ok200: prev.ok200 + (isAllowed ? 1 : 0),
             blocked429: prev.blocked429 + (isBlocked ? 1 : 0),
-            other: prev.other + (!isAllowed && !isBlocked ? 1 : 0),
+            banned403: prev.banned403 + (isBanned ? 1 : 0),
+            other:
+              prev.other + (!isAllowed && !isBlocked && !isBanned ? 1 : 0),
           };
         });
       }
@@ -123,7 +143,7 @@ export function TrafficSimulator({
               Traffic Simulator
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Fire real concurrent HTTP bursts through the proxy
+              Simulate single abusive clients or distinct end-users
             </p>
           </div>
           <span className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700">
@@ -160,29 +180,83 @@ export function TrafficSimulator({
           </div>
 
           <div>
-            <label
-              htmlFor="sim-path"
-              className="mb-1 block text-xs font-medium text-slate-700"
-            >
-              Endpoint Path
-            </label>
-            <input
-              id="sim-path"
-              type="text"
-              value={endpointPath}
-              onChange={(e) => setEndpointPath(e.target.value)}
-              disabled={isRunning}
-              placeholder="/products"
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-slate-400 focus:outline-none disabled:bg-slate-50"
-            />
+            <span className="mb-1 block text-xs font-medium text-slate-700">
+              Client Simulation Mode
+            </span>
+            <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-[11px] font-medium">
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => setClientMode("single")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 transition-colors ${
+                  clientMode === "single"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <User className="h-3 w-3" />
+                Single Abusive Client
+              </button>
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => setClientMode("distinct")}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-md px-2 py-1.5 transition-colors ${
+                  clientMode === "distinct"
+                    ? "bg-white text-slate-900 shadow-xs"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Users className="h-3 w-3" />
+                Distinct Users
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label
+                htmlFor="sim-path"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                Endpoint Path
+              </label>
+              <input
+                id="sim-path"
+                type="text"
+                value={endpointPath}
+                onChange={(e) => setEndpointPath(e.target.value)}
+                disabled={isRunning}
+                placeholder="/products"
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-slate-400 focus:outline-none disabled:bg-slate-50"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="sim-client-id"
+                className="mb-1 block text-xs font-medium text-slate-700"
+              >
+                {clientMode === "single" ? "x-client-id" : "Client Prefix"}
+              </label>
+              <input
+                id="sim-client-id"
+                type="text"
+                value={
+                  clientMode === "single"
+                    ? singleClientId
+                    : "sim-user-1..N"
+                }
+                onChange={(e) => setSingleClientId(e.target.value)}
+                disabled={isRunning || clientMode === "distinct"}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-slate-400 focus:outline-none disabled:bg-slate-50 disabled:text-slate-400"
+              />
+            </div>
           </div>
 
           <div>
             <div className="mb-1 flex items-center justify-between text-xs">
-              <label
-                htmlFor="sim-total"
-                className="font-medium text-slate-700"
-              >
+              <label htmlFor="sim-total" className="font-medium text-slate-700">
                 Total Requests
               </label>
               <span className="tabular-nums font-semibold text-slate-900">
@@ -200,10 +274,6 @@ export function TrafficSimulator({
               disabled={isRunning}
               className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-slate-900"
             />
-            <div className="mt-0.5 flex justify-between text-[10px] text-slate-400">
-              <span>5</span>
-              <span>100</span>
-            </div>
           </div>
 
           <div>
@@ -229,10 +299,6 @@ export function TrafficSimulator({
               disabled={isRunning}
               className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-200 accent-slate-900"
             />
-            <div className="mt-0.5 flex justify-between text-[10px] text-slate-400">
-              <span>1</span>
-              <span>20</span>
-            </div>
           </div>
         </div>
       </div>
@@ -268,18 +334,24 @@ export function TrafficSimulator({
                 style={{ width: `${progressPct}%` }}
               />
             </div>
-            <div className="mt-2.5 grid grid-cols-3 gap-2 text-center text-xs">
+            <div className="mt-2.5 grid grid-cols-4 gap-1.5 text-center text-xs">
               <div className="rounded-md border border-emerald-200/80 bg-emerald-50 py-1">
                 <div className="tabular-nums font-semibold text-emerald-700">
                   {burstResult.ok200}
                 </div>
-                <div className="text-[10px] text-emerald-700/80">200 OK</div>
+                <div className="text-[10px] text-emerald-700/80">200</div>
               </div>
               <div className="rounded-md border border-rose-200/80 bg-rose-50 py-1">
                 <div className="tabular-nums font-semibold text-rose-700">
                   {burstResult.blocked429}
                 </div>
-                <div className="text-[10px] text-rose-700/80">429 Blocked</div>
+                <div className="text-[10px] text-rose-700/80">429</div>
+              </div>
+              <div className="rounded-md border border-amber-200/80 bg-amber-50 py-1">
+                <div className="tabular-nums font-semibold text-amber-700">
+                  {burstResult.banned403}
+                </div>
+                <div className="text-[10px] text-amber-700/80">403 Ban</div>
               </div>
               <div className="rounded-md border border-slate-200 bg-white py-1">
                 <div className="tabular-nums font-semibold text-slate-700">

@@ -7,8 +7,19 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model User {
+  id           String         @id @default(uuid())
+  email        String         @unique
+  passwordHash String
+  name         String
+  createdAt    DateTime       @default(now())
+  services     ServiceRoute[]
+}
+
 model ServiceRoute {
   id            String   @id @default(uuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   name          String
   slug          String   @unique
   targetBaseUrl String
@@ -17,6 +28,8 @@ model ServiceRoute {
   windowSeconds Int
   isActive      Boolean  @default(true)
   createdAt     DateTime @default(now())
+
+  @@index([userId])
 }
 
 model RequestLog {

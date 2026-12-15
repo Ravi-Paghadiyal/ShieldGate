@@ -55,6 +55,7 @@ export function LiveLogsTable({ logs }: LiveLogsTableProps) {
           <tr>
             <th className="px-4 py-3">Timestamp</th>
             <th className="px-4 py-3">Service</th>
+            <th className="px-4 py-3">Client / IP</th>
             <th className="px-4 py-3">Method &amp; Path</th>
             <th className="px-4 py-3">Status</th>
             <th className="px-4 py-3 text-right">Remaining</th>
@@ -78,7 +79,10 @@ export function LiveLogsTable({ logs }: LiveLogsTableProps) {
               <td className="whitespace-nowrap px-4 py-2.5 font-medium text-slate-900">
                 {log.serviceSlug}
               </td>
-              <td className="max-w-[280px] truncate px-4 py-2.5 font-mono text-slate-700">
+              <td className="max-w-[160px] truncate px-4 py-2.5 font-mono text-[11px] text-slate-600">
+                {log.clientIp}
+              </td>
+              <td className="max-w-[260px] truncate px-4 py-2.5 font-mono text-slate-700">
                 <span className="mr-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
                   {log.method}
                 </span>

@@ -2,6 +2,8 @@
 
 **ShieldGate** is a multi-tenant API Rate Limiter Gateway, Dynamic Reverse Proxy, and real-time Observability Dashboard. It enforces atomic rate limits in Redis using custom Lua scripts, caches and manages protected upstream routes in PostgreSQL via Prisma, and streams live proxy telemetry to a React dashboard over Socket.io.
 
+**Live Dashboard:** https://shieldgate-psi.vercel.app/
+
 ---
 
 ## Architecture

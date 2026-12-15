@@ -4,9 +4,12 @@ import { TrafficEventPayload } from "./types";
 
 export function recordTrafficEvent(
   io: SocketIOServer,
-  payload: TrafficEventPayload
+  payload: TrafficEventPayload,
+  ownerUserId?: string
 ): void {
-  io.emit("traffic_event", payload);
+  if (ownerUserId) {
+    io.to(`user:${ownerUserId}`).emit("traffic_event", payload);
+  }
 
   void prisma.requestLog
     .create({

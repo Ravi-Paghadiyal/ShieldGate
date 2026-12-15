@@ -1,7 +1,8 @@
-import { RotateCcw, Shield } from "lucide-react";
-import { ALGORITHMS, type RateLimitAlgorithm } from "../types";
+import { LogOut, RotateCcw, Shield } from "lucide-react";
+import { ALGORITHMS, type AuthUser, type RateLimitAlgorithm } from "../types";
 
 interface HeaderBarProps {
+  user: AuthUser;
   gatewayOnline: boolean;
   redisConnected: boolean;
   activeAlgorithm: RateLimitAlgorithm;
@@ -9,9 +10,11 @@ interface HeaderBarProps {
   isResettingRedis: boolean;
   onSelectAlgorithm: (algorithm: RateLimitAlgorithm) => void;
   onResetRedis: () => void;
+  onLogout: () => void;
 }
 
 export function HeaderBar({
+  user,
   gatewayOnline,
   redisConnected,
   activeAlgorithm,
@@ -19,6 +22,7 @@ export function HeaderBar({
   isResettingRedis,
   onSelectAlgorithm,
   onResetRedis,
+  onLogout,
 }: HeaderBarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur">
@@ -116,6 +120,22 @@ export function HeaderBar({
             />
             {isResettingRedis ? "Resetting..." : "Reset Counters"}
           </button>
+
+          <div className="flex items-center gap-2 border-l border-slate-200 pl-3">
+            <div className="hidden text-right sm:block">
+              <p className="text-xs font-medium text-slate-800">{user.name}</p>
+              <p className="text-[11px] text-slate-400">{user.email}</p>
+            </div>
+            <button
+              type="button"
+              onClick={onLogout}
+              title="Sign out"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 shadow-2xs transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-slate-900"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Logout</span>
+            </button>
+          </div>
         </div>
       </div>
     </header>

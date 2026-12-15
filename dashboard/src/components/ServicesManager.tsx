@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { Check, Copy, Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
+import { Check, Code2, Copy, Eye, EyeOff, Plus, Trash2, X } from "lucide-react";
 import type { CreateServiceInput, ServiceRoute } from "../types";
+import { CodeIntegrationModal } from "./CodeIntegrationModal";
 
 interface ServicesManagerProps {
   services: ServiceRoute[];
@@ -35,6 +36,9 @@ export function ServicesManager({
   const [revealedIds, setRevealedIds] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [snippetService, setSnippetService] = useState<ServiceRoute | null>(
+    null
+  );
 
   const [isModalOpen, setIsModalOpen] = useState<boolean>(false);
   const [name, setName] = useState<string>("");
@@ -215,7 +219,7 @@ export function ServicesManager({
                     <td className="whitespace-nowrap px-4 py-3 font-mono text-slate-700">
                       /proxy/{service.slug}
                     </td>
-                    <td className="max-w-[240px] truncate px-4 py-3 font-mono text-slate-600">
+                    <td className="max-w-[220px] truncate px-4 py-3 font-mono text-slate-600">
                       {service.targetBaseUrl}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3">
@@ -281,16 +285,27 @@ export function ServicesManager({
                       </button>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-right">
-                      <button
-                        type="button"
-                        disabled={!gatewayOnline || isBusy}
-                        onClick={() => void handleDelete(service)}
-                        title={`Delete ${service.name}`}
-                        className="inline-flex items-center gap-1 rounded-md border border-transparent px-2 py-1 text-slate-500 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </button>
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setSnippetService(service)}
+                          title={`Code integration for ${service.name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900"
+                        >
+                          <Code2 className="h-3.5 w-3.5" />
+                          Code Integration
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!gatewayOnline || isBusy}
+                          onClick={() => void handleDelete(service)}
+                          title={`Delete ${service.name}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-transparent px-2 py-1 text-slate-500 transition-colors hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Delete
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );
@@ -298,6 +313,13 @@ export function ServicesManager({
             </tbody>
           </table>
         </div>
+      )}
+
+      {snippetService && (
+        <CodeIntegrationModal
+          service={snippetService}
+          onClose={() => setSnippetService(null)}
+        />
       )}
 
       {isModalOpen && (
@@ -330,7 +352,10 @@ export function ServicesManager({
               </button>
             </div>
 
-            <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4 p-5">
+            <form
+              onSubmit={(e) => void handleSubmit(e)}
+              className="space-y-4 p-5"
+            >
               {formError && (
                 <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
                   {formError}

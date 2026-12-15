@@ -5,12 +5,14 @@ import express, { Request, Response } from "express";
 import { createProxyMiddleware } from "http-proxy-middleware";
 import { Server as SocketIOServer } from "socket.io";
 import { prisma } from "./db";
+import { verifyAuthToken } from "./middleware/auth";
 import {
   createRateLimiterMiddleware,
   ProxyRequest,
 } from "./middleware/rateLimiter";
 import { redis } from "./redis/client";
 import { createAdminRouter } from "./routes/admin";
+import { createAuthRouter } from "./routes/auth";
 import { getActiveAlgorithm } from "./state";
 
 dotenv.config();
@@ -30,7 +32,33 @@ const io = new SocketIOServer(server, {
   },
 });
 
+io.use((socket, next) => {
+  const token =
+    typeof socket.handshake.auth?.token === "string"
+      ? socket.handshake.auth.token
+      : null;
+
+  if (!token) {
+    next(new Error("Unauthorized: missing token"));
+    return;
+  }
+
+  const user = verifyAuthToken(token);
+  if (!user) {
+    next(new Error("Unauthorized: invalid token"));
+    return;
+  }
+
+  socket.data.userId = user.id;
+  next();
+});
+
 io.on("connection", (socket) => {
+  const userId = socket.data.userId as string | undefined;
+  if (userId) {
+    void socket.join(`user:${userId}`);
+  }
+
   socket.emit("algorithm_changed", {
     algorithm: getActiveAlgorithm(),
     activeAlgorithm: getActiveAlgorithm(),
@@ -45,6 +73,7 @@ app.use(
       "X-RateLimit-Remaining",
       "X-RateLimit-Algorithm",
       "X-RateLimit-Mode",
+      "X-RateLimit-Ban",
       "Retry-After",
     ],
   })
@@ -54,6 +83,7 @@ app.get("/health", (_req: Request, res: Response) => {
   res.json({ status: "ok" });
 });
 
+app.use("/auth", express.json(), createAuthRouter());
 app.use("/admin", express.json(), createAdminRouter(io));
 
 const dynamicProxy = createProxyMiddleware<ProxyRequest, Response>({

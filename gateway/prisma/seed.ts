@@ -1,20 +1,39 @@
+import bcrypt from "bcrypt";
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
 
 async function main(): Promise<void> {
-  const existingCount = await prisma.serviceRoute.count();
+  const demoEmail = "demo@shieldgate.dev";
+  let demoUser = await prisma.user.findUnique({
+    where: { email: demoEmail },
+  });
 
-  if (existingCount > 0) {
-    console.log(
-      `[seed] Found ${existingCount} existing service route(s); skipping initial seed.`
-    );
+  if (!demoUser) {
+    const passwordHash = await bcrypt.hash("DemoPass123!", 10);
+    demoUser = await prisma.user.create({
+      data: {
+        email: demoEmail,
+        name: "ShieldGate Demo",
+        passwordHash,
+      },
+    });
+    console.log(`[seed] Created demo user: ${demoEmail} (password: DemoPass123!)`);
+  }
+
+  const existingRoute = await prisma.serviceRoute.findUnique({
+    where: { slug: "demo-store" },
+  });
+
+  if (existingRoute) {
+    console.log("[seed] Found existing demo-store route; skipping initial route seed.");
     return;
   }
 
   await prisma.serviceRoute.create({
     data: {
+      userId: demoUser.id,
       name: "Demo Store",
       slug: "demo-store",
       targetBaseUrl: "https://dummyjson.com",

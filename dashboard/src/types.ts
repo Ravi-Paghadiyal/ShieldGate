@@ -17,6 +17,18 @@ export const ALGORITHMS: ReadonlyArray<{
   },
 ];
 
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  createdAt?: string;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}
+
 export interface GatewayStatusResponse {
   gateway: "online" | "offline";
   redisConnected: boolean;
@@ -26,6 +38,7 @@ export interface GatewayStatusResponse {
 
 export interface ServiceRoute {
   id: string;
+  userId?: string;
   name: string;
   slug: string;
   targetBaseUrl: string;
@@ -85,4 +98,20 @@ export interface TrafficChartPoint {
   label: string;
   allowed: number;
   blocked: number;
+}
+
+export interface BannedClientRecord {
+  serviceSlug: string;
+  clientIdentifier: string;
+  blockCount: number;
+  bannedAt: string;
+  ttlSeconds: number;
+}
+
+export interface AbuseAlertEvent {
+  serviceSlug: string;
+  clientIdentifier: string;
+  blockCount: number;
+  banDurationSeconds: number;
+  bannedAt: string;
 }

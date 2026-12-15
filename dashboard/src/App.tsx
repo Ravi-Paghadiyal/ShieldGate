@@ -1,16 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Shield } from "lucide-react";
 import { io } from "socket.io-client";
 import {
   GATEWAY_URL,
+  UnauthorizedError,
+  clearStoredToken,
   createService,
   deleteService,
   fetchAdminStats,
+  fetchBannedClients,
+  fetchCurrentUser,
   fetchGatewayStatus,
   fetchServices,
+  getStoredToken,
   resetRedisCounters,
+  setStoredToken,
+  unbanClient,
   updateAlgorithm,
   updateService,
 } from "./api";
+import { AuthScreen } from "./components/AuthScreen";
+import { BannedClientsTable } from "./components/BannedClientsTable";
 import { HeaderBar } from "./components/HeaderBar";
 import { KpiCards } from "./components/KpiCards";
 import { LiveLogsTable } from "./components/LiveLogsTable";
@@ -18,6 +28,10 @@ import { ServicesManager } from "./components/ServicesManager";
 import { TrafficChart } from "./components/TrafficChart";
 import { TrafficSimulator } from "./components/TrafficSimulator";
 import type {
+  AbuseAlertEvent,
+  AuthResponse,
+  AuthUser,
+  BannedClientRecord,
   CreateServiceInput,
   RateLimitAlgorithm,
   RequestLogEntry,
@@ -82,6 +96,14 @@ function pruneOldBuckets(
 }
 
 export function App() {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authToken, setAuthToken] = useState<string | null>(() =>
+    getStoredToken()
+  );
+  const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(() =>
+    Boolean(getStoredToken())
+  );
+
   const [gatewayOnline, setGatewayOnline] = useState<boolean>(false);
   const [redisConnected, setRedisConnected] = useState<boolean>(false);
   const [activeAlgorithm, setActiveAlgorithm] =
@@ -95,10 +117,13 @@ export function App() {
     blockedCount: 0,
     avgLatencyMs: 0,
   });
-  const [isLoadingInitial, setIsLoadingInitial] = useState<boolean>(true);
+  const [isLoadingInitial, setIsLoadingInitial] = useState<boolean>(false);
   const [logs, setLogs] = useState<RequestLogEntry[]>([]);
   const [services, setServices] = useState<ServiceRoute[]>([]);
-  const [activeTab, setActiveTab] = useState<"logs" | "services">("logs");
+  const [bans, setBans] = useState<BannedClientRecord[]>([]);
+  const [activeTab, setActiveTab] = useState<"logs" | "services" | "bans">(
+    "logs"
+  );
   const [banner, setBanner] = useState<{
     tone: "info" | "error";
     text: string;
@@ -111,38 +136,116 @@ export function App() {
   );
   const [chartTick, setChartTick] = useState<number>(0);
 
-  const showBanner = useCallback(
-    (tone: "info" | "error", text: string) => {
-      setBanner({ tone, text });
-    },
-    []
-  );
+  const showBanner = useCallback((tone: "info" | "error", text: string) => {
+    setBanner({ tone, text });
+  }, []);
+
+  const handleLogout = useCallback(() => {
+    clearStoredToken();
+    setAuthToken(null);
+    setUser(null);
+    setGatewayOnline(false);
+    setRedisConnected(false);
+    setServices([]);
+    setLogs([]);
+    setBans([]);
+    setKpi({
+      totalRequests: 0,
+      allowedCount: 0,
+      blockedCount: 0,
+      avgLatencyMs: 0,
+    });
+    bucketsRef.current.clear();
+  }, []);
+
+  const handleAuthSuccess = useCallback((auth: AuthResponse) => {
+    setStoredToken(auth.token);
+    setAuthToken(auth.token);
+    setUser(auth.user);
+    setIsCheckingAuth(false);
+  }, []);
+
+  useEffect(() => {
+    if (!authToken) {
+      setIsCheckingAuth(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsCheckingAuth(true);
+
+    void fetchCurrentUser()
+      .then((me) => {
+        if (!cancelled) {
+          setUser(me);
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof UnauthorizedError) {
+          handleLogout();
+        } else {
+          // Gateway unreachable temporarily — keep token and let dashboard show offline banner
+          setUser((prev) =>
+            prev ?? { id: "offline", email: "", name: "Account" }
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsCheckingAuth(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authToken, handleLogout]);
 
   useEffect(() => {
     if (!banner) return;
-    const timer = window.setTimeout(() => setBanner(null), 4000);
+    const timer = window.setTimeout(() => setBanner(null), 5000);
     return () => window.clearTimeout(timer);
   }, [banner]);
 
   const refreshStatus = useCallback(async () => {
+    if (!authToken) return;
     try {
       const status = await fetchGatewayStatus();
       setGatewayOnline(status.gateway === "online");
       setRedisConnected(status.redisConnected);
       setActiveAlgorithm(status.activeAlgorithm);
-    } catch {
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleLogout();
+        return;
+      }
       setGatewayOnline(false);
       setRedisConnected(false);
     }
-  }, []);
+  }, [authToken, handleLogout]);
+
+  const refreshBans = useCallback(async () => {
+    if (!authToken) return;
+    try {
+      const banList = await fetchBannedClients();
+      setBans(banList);
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleLogout();
+      }
+    }
+  }, [authToken, handleLogout]);
 
   const loadInitialData = useCallback(async () => {
+    if (!authToken || !user) return;
     setIsLoadingInitial(true);
     try {
-      const [status, stats, routeList] = await Promise.all([
+      const [status, stats, routeList, banList] = await Promise.all([
         fetchGatewayStatus(),
         fetchAdminStats(),
         fetchServices(),
+        fetchBannedClients(),
       ]);
 
       setGatewayOnline(status.gateway === "online");
@@ -158,6 +261,7 @@ export function App() {
 
       setLogs(stats.logs.slice(0, MAX_LOG_ROWS));
       setServices(routeList);
+      setBans(banList);
 
       const nowSec = Math.floor(Date.now() / 1000);
       const seededBuckets = new Map<number, BucketCounts>();
@@ -179,6 +283,10 @@ export function App() {
       setChartNowSec(nowSec);
       setChartTick((t) => t + 1);
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleLogout();
+        return;
+      }
       setGatewayOnline(false);
       setRedisConnected(false);
       showBanner(
@@ -190,11 +298,13 @@ export function App() {
     } finally {
       setIsLoadingInitial(false);
     }
-  }, [showBanner]);
+  }, [authToken, user, handleLogout, showBanner]);
 
   useEffect(() => {
-    void loadInitialData();
-  }, [loadInitialData]);
+    if (user && authToken) {
+      void loadInitialData();
+    }
+  }, [user, authToken, loadInitialData]);
 
   useEffect(() => {
     const interval = window.setInterval(() => {
@@ -206,14 +316,21 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (!authToken || !user) return;
     const statusInterval = window.setInterval(() => {
       void refreshStatus();
+      if (activeTab === "bans") {
+        void refreshBans();
+      }
     }, 5000);
     return () => window.clearInterval(statusInterval);
-  }, [refreshStatus]);
+  }, [authToken, user, activeTab, refreshStatus, refreshBans]);
 
   useEffect(() => {
+    if (!authToken || !user) return;
+
     const socket = io(GATEWAY_URL, {
+      auth: { token: authToken },
       transports: ["websocket", "polling"],
       reconnectionDelay: 1000,
       reconnectionDelayMax: 5000,
@@ -228,15 +345,34 @@ export function App() {
       setGatewayOnline(false);
     });
 
+    socket.on("connect_error", (err: Error) => {
+      if (err.message.toLowerCase().includes("unauthorized")) {
+        handleLogout();
+      }
+    });
+
     socket.on(
       "algorithm_changed",
-      (payload: { activeAlgorithm?: RateLimitAlgorithm; algorithm?: RateLimitAlgorithm }) => {
+      (payload: {
+        activeAlgorithm?: RateLimitAlgorithm;
+        algorithm?: RateLimitAlgorithm;
+      }) => {
         const next = payload.activeAlgorithm ?? payload.algorithm;
         if (next) {
           setActiveAlgorithm(next);
         }
       }
     );
+
+    socket.on("abuse_alert", (alert: AbuseAlertEvent) => {
+      showBanner(
+        "error",
+        `Auto-ban triggered: "${alert.clientIdentifier}" blocked on ${alert.serviceSlug} for ${Math.round(
+          alert.banDurationSeconds / 60
+        )}m (${alert.blockCount} 429s in 60s).`
+      );
+      void refreshBans();
+    });
 
     socket.on("traffic_event", (event: RequestLogEntry) => {
       eventSeqRef.current += 1;
@@ -258,7 +394,9 @@ export function App() {
         };
       });
 
-      setLogs((prev) => [{ ...event, clientKey }, ...prev].slice(0, MAX_LOG_ROWS));
+      setLogs((prev) =>
+        [{ ...event, clientKey }, ...prev].slice(0, MAX_LOG_ROWS)
+      );
 
       const parsedMs = Date.parse(event.timestamp);
       const sec = Number.isNaN(parsedMs)
@@ -285,23 +423,31 @@ export function App() {
     return () => {
       socket.disconnect();
     };
-  }, [refreshStatus]);
+  }, [authToken, user, handleLogout, refreshBans, refreshStatus, showBanner]);
 
   const chartData = useMemo(
     () => buildChartSeries(chartNowSec, bucketsRef.current),
-    // chartTick triggers re-computation when bucketsRef mutates inside the current second
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [chartNowSec, chartTick]
   );
 
-  async function handleSelectAlgorithm(algorithm: RateLimitAlgorithm): Promise<void> {
+  async function handleSelectAlgorithm(
+    algorithm: RateLimitAlgorithm
+  ): Promise<void> {
     if (algorithm === activeAlgorithm) return;
     setIsUpdatingAlgorithm(true);
     try {
       const result = await updateAlgorithm(algorithm);
       setActiveAlgorithm(result.activeAlgorithm);
-      showBanner("info", `Rate-limit algorithm switched to ${result.activeAlgorithm}.`);
+      showBanner(
+        "info",
+        `Rate-limit algorithm switched to ${result.activeAlgorithm}.`
+      );
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleLogout();
+        return;
+      }
       showBanner(
         "error",
         err instanceof Error ? err.message : "Failed to switch algorithm"
@@ -320,6 +466,10 @@ export function App() {
         `Cleared ${result.deletedKeys} live Redis rate-limit key(s).`
       );
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleLogout();
+        return;
+      }
       showBanner(
         "error",
         err instanceof Error ? err.message : "Failed to reset Redis counters"
@@ -344,6 +494,10 @@ export function App() {
         prev.map((item) => (item.id === updated.id ? updated : item))
       );
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleLogout();
+        return;
+      }
       showBanner(
         "error",
         err instanceof Error ? err.message : "Failed to update service status"
@@ -357,6 +511,10 @@ export function App() {
       setServices((prev) => prev.filter((item) => item.id !== service.id));
       showBanner("info", `Deleted service route "${service.slug}".`);
     } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleLogout();
+        return;
+      }
       showBanner(
         "error",
         err instanceof Error ? err.message : "Failed to delete service"
@@ -364,9 +522,58 @@ export function App() {
     }
   }
 
+  async function handleUnbanClient(
+    serviceSlug: string,
+    clientIdentifier: string
+  ): Promise<void> {
+    try {
+      await unbanClient(serviceSlug, clientIdentifier);
+      setBans((prev) =>
+        prev.filter(
+          (item) =>
+            !(
+              item.serviceSlug === serviceSlug &&
+              item.clientIdentifier === clientIdentifier
+            )
+        )
+      );
+      showBanner(
+        "info",
+        `Unbanned client "${clientIdentifier}" on ${serviceSlug}.`
+      );
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        handleLogout();
+        return;
+      }
+      showBanner(
+        "error",
+        err instanceof Error ? err.message : "Failed to unban client"
+      );
+    }
+  }
+
+  if (isCheckingAuth) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 text-slate-600">
+        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-900 text-white shadow-xs">
+          <Shield className="h-5 w-5" />
+        </div>
+        <p className="mt-3 text-xs font-medium text-slate-500">
+          Verifying ShieldGate session...
+        </p>
+      </div>
+    );
+  }
+
+  if (!authToken || !user) {
+    return <AuthScreen onAuthenticated={handleAuthSuccess} />;
+  }
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       <HeaderBar
+        user={user}
         gatewayOnline={gatewayOnline}
         redisConnected={redisConnected}
         activeAlgorithm={activeAlgorithm}
@@ -374,6 +581,7 @@ export function App() {
         isResettingRedis={isResettingRedis}
         onSelectAlgorithm={(algo) => void handleSelectAlgorithm(algo)}
         onResetRedis={() => void handleResetRedis()}
+        onLogout={handleLogout}
       />
 
       <main className="mx-auto max-w-[1400px] space-y-6 px-6 py-6">
@@ -445,6 +653,32 @@ export function App() {
                   {services.length}
                 </span>
               </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "bans"}
+                onClick={() => {
+                  setActiveTab("bans");
+                  void refreshBans();
+                }}
+                className={`border-b-2 pb-3 text-xs font-semibold transition-colors ${
+                  activeTab === "bans"
+                    ? "border-slate-900 text-slate-900"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                Banned Clients
+                <span
+                  className={`ml-2 rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                    bans.length > 0
+                      ? "bg-rose-100 text-rose-700"
+                      : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {bans.length}
+                </span>
+              </button>
             </div>
 
             <span className="pb-3 font-mono text-[11px] text-slate-400">
@@ -452,15 +686,21 @@ export function App() {
             </span>
           </div>
 
-          {activeTab === "logs" ? (
-            <LiveLogsTable logs={logs} />
-          ) : (
+          {activeTab === "logs" && <LiveLogsTable logs={logs} />}
+          {activeTab === "services" && (
             <ServicesManager
               services={services}
               gatewayOnline={gatewayOnline}
               onCreateService={handleCreateService}
               onToggleActive={handleToggleActive}
               onDeleteService={handleDeleteService}
+            />
+          )}
+          {activeTab === "bans" && (
+            <BannedClientsTable
+              bans={bans}
+              gatewayOnline={gatewayOnline}
+              onUnban={handleUnbanClient}
             />
           )}
         </section>

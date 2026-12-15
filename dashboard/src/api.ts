@@ -1,5 +1,8 @@
 import type {
   AdminStatsResponse,
+  AuthResponse,
+  AuthUser,
+  BannedClientRecord,
   CreateServiceInput,
   GatewayStatusResponse,
   RateLimitAlgorithm,
@@ -12,14 +15,50 @@ const RAW_GATEWAY_URL =
 
 export const GATEWAY_URL = RAW_GATEWAY_URL.replace(/\/+$/, "");
 
+const TOKEN_STORAGE_KEY = "shieldgate_token";
+
+export class UnauthorizedError extends Error {
+  constructor(message = "Session expired. Please sign in again.") {
+    super(message);
+    this.name = "UnauthorizedError";
+  }
+}
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string): void {
+  try {
+    localStorage.setItem(TOKEN_STORAGE_KEY, token);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function clearStoredToken(): void {
+  try {
+    localStorage.removeItem(TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 async function requestJson<T>(
   path: string,
-  init?: RequestInit
+  init?: RequestInit,
+  withAuth = true
 ): Promise<T> {
+  const token = withAuth ? getStoredToken() : null;
   const response = await fetch(`${GATEWAY_URL}${path}`, {
     ...init,
     headers: {
       "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers ?? {}),
     },
   });
@@ -28,11 +67,51 @@ async function requestJson<T>(
     error?: string;
   } & T;
 
+  if (response.status === 401 && withAuth) {
+    throw new UnauthorizedError(data.error || "Unauthorized");
+  }
+
   if (!response.ok) {
-    throw new Error(data.error || `Request failed with status ${response.status}`);
+    throw new Error(
+      data.error || `Request failed with status ${response.status}`
+    );
   }
 
   return data;
+}
+
+export function registerUser(input: {
+  name: string;
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>(
+    "/auth/register",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+    false
+  );
+}
+
+export function loginUser(input: {
+  email: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return requestJson<AuthResponse>(
+    "/auth/login",
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+    false
+  );
+}
+
+export async function fetchCurrentUser(): Promise<AuthUser> {
+  const data = await requestJson<{ user: AuthUser }>("/auth/me");
+  return data.user;
 }
 
 export function fetchGatewayStatus(): Promise<GatewayStatusResponse> {
@@ -44,7 +123,9 @@ export function fetchAdminStats(): Promise<AdminStatsResponse> {
 }
 
 export async function fetchServices(): Promise<ServiceRoute[]> {
-  const data = await requestJson<{ services: ServiceRoute[] }>("/admin/services");
+  const data = await requestJson<{ services: ServiceRoute[] }>(
+    "/admin/services"
+  );
   return data.services;
 }
 
@@ -105,6 +186,25 @@ export function deleteService(
       method: "DELETE",
     }
   );
+}
+
+export async function fetchBannedClients(): Promise<BannedClientRecord[]> {
+  const data = await requestJson<{ bans: BannedClientRecord[] }>("/admin/bans");
+  return data.bans;
+}
+
+export function unbanClient(
+  slug: string,
+  clientIdentifier: string
+): Promise<{ unbanned: boolean; slug: string; clientIdentifier: string }> {
+  return requestJson<{
+    unbanned: boolean;
+    slug: string;
+    clientIdentifier: string;
+  }>("/admin/bans", {
+    method: "DELETE",
+    body: JSON.stringify({ slug, clientIdentifier }),
+  });
 }
 
 export function buildProxyUrl(slug: string, path: string): string {

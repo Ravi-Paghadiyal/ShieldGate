@@ -1,4 +1,5 @@
 import Redis, { RedisOptions } from "ioredis";
+import { BannedClientRecord } from "../types";
 
 const REDIS_URL = process.env.REDIS_URL || "redis://localhost:6379";
 
@@ -45,6 +46,17 @@ export function getRedisRouteCacheKey(slug: string): string {
   return `route:${slug}`;
 }
 
+export function getRedisBanKey(slug: string, clientIdentifier: string): string {
+  return `ban:${slug}:${clientIdentifier}`;
+}
+
+export function getRedisAbuseKey(
+  slug: string,
+  clientIdentifier: string
+): string {
+  return `abuse:${slug}:${clientIdentifier}`;
+}
+
 export async function invalidateRouteCache(slug: string): Promise<void> {
   if (!isRedisConnected) {
     return;
@@ -60,11 +72,7 @@ export async function invalidateRouteCache(slug: string): Promise<void> {
   }
 }
 
-export async function flushRateLimitKeys(): Promise<number> {
-  if (!isRedisConnected) {
-    throw new Error("Redis is not connected");
-  }
-
+async function scanAndDeletePattern(pattern: string): Promise<number> {
   let deletedCount = 0;
   let cursor = "0";
 
@@ -72,7 +80,7 @@ export async function flushRateLimitKeys(): Promise<number> {
     const [nextCursor, keys] = await redis.scan(
       cursor,
       "MATCH",
-      "rl:*",
+      pattern,
       "COUNT",
       200
     );
@@ -84,4 +92,109 @@ export async function flushRateLimitKeys(): Promise<number> {
   } while (cursor !== "0");
 
   return deletedCount;
+}
+
+export async function flushRateLimitKeys(slugs?: string[]): Promise<number> {
+  if (!isRedisConnected) {
+    throw new Error("Redis is not connected");
+  }
+
+  if (!slugs) {
+    return scanAndDeletePattern("rl:*");
+  }
+
+  if (slugs.length === 0) {
+    return 0;
+  }
+
+  let deletedCount = 0;
+  for (const slug of slugs) {
+    deletedCount += await scanAndDeletePattern(`rl:${slug}:*`);
+  }
+  return deletedCount;
+}
+
+export async function listBannedClientsForSlugs(
+  slugs: string[]
+): Promise<BannedClientRecord[]> {
+  if (!isRedisConnected || slugs.length === 0) {
+    return [];
+  }
+
+  const allKeys: string[] = [];
+  for (const slug of slugs) {
+    let cursor = "0";
+    do {
+      const [nextCursor, keys] = await redis.scan(
+        cursor,
+        "MATCH",
+        `ban:${slug}:*`,
+        "COUNT",
+        200
+      );
+      cursor = nextCursor;
+      allKeys.push(...keys);
+    } while (cursor !== "0");
+  }
+
+  if (allKeys.length === 0) {
+    return [];
+  }
+
+  const records: BannedClientRecord[] = [];
+  for (const key of allKeys) {
+    const [rawValue, ttl] = await Promise.all([
+      redis.get(key),
+      redis.ttl(key),
+    ]);
+    if (!rawValue || ttl <= 0) {
+      continue;
+    }
+
+    try {
+      const parsed = JSON.parse(rawValue) as {
+        serviceSlug?: string;
+        clientIdentifier?: string;
+        blockCount?: number;
+        bannedAt?: string;
+      };
+      const firstColon = key.indexOf(":");
+      const secondColon = key.indexOf(":", firstColon + 1);
+      const fallbackSlug =
+        firstColon !== -1 && secondColon !== -1
+          ? key.slice(firstColon + 1, secondColon)
+          : "unknown";
+      const fallbackClient =
+        secondColon !== -1 ? key.slice(secondColon + 1) : "unknown";
+
+      records.push({
+        serviceSlug: parsed.serviceSlug ?? fallbackSlug,
+        clientIdentifier: parsed.clientIdentifier ?? fallbackClient,
+        blockCount: parsed.blockCount ?? 15,
+        bannedAt: parsed.bannedAt ?? new Date().toISOString(),
+        ttlSeconds: ttl,
+      });
+    } catch {
+      // Ignore malformed ban key
+    }
+  }
+
+  return records.sort(
+    (a, b) => Date.parse(b.bannedAt) - Date.parse(a.bannedAt)
+  );
+}
+
+export async function unbanClient(
+  slug: string,
+  clientIdentifier: string
+): Promise<boolean> {
+  if (!isRedisConnected) {
+    throw new Error("Redis is not connected");
+  }
+
+  const deleted = await redis.del(
+    getRedisBanKey(slug, clientIdentifier),
+    getRedisAbuseKey(slug, clientIdentifier)
+  );
+  return deleted > 0;
 }

@@ -114,12 +114,12 @@ function parseScriptTuple(rawResult: unknown): RateLimitResult {
 export async function evaluateRateLimit(
   algorithm: RateLimitAlgorithm,
   slug: string,
-  apiKey: string,
+  clientIdentifier: string,
   maxRequests: number,
   windowSeconds: number
 ): Promise<RateLimitResult> {
   const nowMs = Date.now();
-  const baseKey = `rl:${slug}:${apiKey}`;
+  const baseKey = `rl:${slug}:${clientIdentifier}`;
 
   switch (algorithm) {
     case "TOKEN_BUCKET": {
