@@ -1,0 +1,38 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model ServiceRoute {
+  id            String   @id @default(uuid())
+  name          String
+  slug          String   @unique
+  targetBaseUrl String
+  apiKey        String   @unique
+  maxRequests   Int
+  windowSeconds Int
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+}
+
+model RequestLog {
+  id              Int      @id @default(autoincrement())
+  serviceSlug     String
+  apiKey          String
+  path            String
+  method          String
+  statusCode      Int
+  remainingTokens Int
+  latencyMs       Float
+  algorithm       String
+  clientIp        String
+  timestamp       DateTime @default(now())
+
+  @@index([timestamp])
+  @@index([statusCode])
+  @@index([serviceSlug])
+}
